@@ -210,6 +210,14 @@ public:
 	idx_t GetEvictionQueueIndex() const {
 		return eviction_queue_idx;
 	}
+	//! Sets the id of the block's file in the EphMemBlockCache, which makes the cache keep the block when evicted.
+	void SetEphMemFileId(idx_t file_id) {
+		ephmem_file_id = file_id;
+	}
+	//! Returns the id of the block's file in the EphMemBlockCache, or zero if the block is not cached there.
+	idx_t GetEphMemFileId() const {
+		return ephmem_file_id;
+	}
 
 public:
 	void ChangeMemoryUsage(BlockLock &l, int64_t delta);
@@ -257,6 +265,8 @@ private:
 	BufferPoolReservation memory_charge;
 	//! The eviction queue index, currently only FileBufferType::MANAGED_BUFFER.
 	atomic<idx_t> eviction_queue_idx;
+	//! The id of the block's file in the EphMemBlockCache, or zero if the block is not cached there.
+	idx_t ephmem_file_id = 0;
 };
 
 class BlockHandle : public enable_shared_from_this<BlockHandle> {

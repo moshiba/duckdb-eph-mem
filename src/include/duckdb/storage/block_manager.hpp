@@ -95,6 +95,10 @@ public:
 	virtual bool Prefetch() {
 		return false;
 	}
+	//! The id under which the EphMemBlockCache keeps evicted blocks of this block manager, or zero to not cache them
+	virtual idx_t GetEphMemFileId() const {
+		return 0;
+	}
 
 	//! Sync changes made to the block manager
 	virtual void FileSync() = 0;

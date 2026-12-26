@@ -134,6 +134,9 @@ public:
 	bool IsRemote() override;
 	//! Whether or not to prefetch
 	bool Prefetch() override;
+	idx_t GetEphMemFileId() const override {
+		return ephmem_file_id;
+	}
 
 	//! Return the checkpoint iteration of the file.
 	uint64_t GetCheckpointIteration() const {
@@ -234,5 +237,7 @@ private:
 	StorageManagerOptions options;
 	//! Lock for performing various operations in the single file block manager
 	mutex single_file_block_lock;
+	//! The id of the file in the EphMemBlockCache, or zero if its blocks are not cached there
+	idx_t ephmem_file_id = 0;
 };
 } // namespace duckdb

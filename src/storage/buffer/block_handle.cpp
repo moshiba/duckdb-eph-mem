@@ -6,6 +6,7 @@
 #include "duckdb/storage/block_manager.hpp"
 #include "duckdb/storage/buffer/buffer_handle.hpp"
 #include "duckdb/storage/buffer/buffer_pool.hpp"
+#include "duckdb/storage/buffer/ephmem_block_cache.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 
 namespace duckdb {
@@ -134,6 +135,9 @@ unique_ptr<FileBuffer> BlockMemory::UnloadAndTakeBlock(BlockLock &l, QueryContex
 		// Thus, we write to it to a temporary file.
 		buffer_manager.WriteTemporaryBuffer(context, GetMemoryTag(), BlockId(), *GetBuffer());
 	}
+	if (ephmem_file_id != 0 && CanReload()) {
+		EphMemBlockCache::Put(ephmem_file_id, BlockId(), buffer->InternalBuffer(), buffer->AllocSize());
+	}
 	memory_charge.Resize(0);
 	SetState(BlockState::BLOCK_UNLOADED);
 	return std::move(GetBuffer());
@@ -149,6 +153,9 @@ BlockHandle::BlockHandle(BlockManager &block_manager, block_id_t block_id_p, Mem
       block_header_size(block_manager.GetBlockHeaderSize()), block_id(block_id_p),
       memory_p(make_shared_ptr<BlockMemory>(block_manager.GetBufferManager(), block_id_p, tag_p, block_alloc_size)),
       memory(*memory_p) {
+	if (block_id < MAXIMUM_BLOCK) {
+		memory.SetEphMemFileId(block_manager.GetEphMemFileId());
+	}
 }
 
 BlockHandle::BlockHandle(BlockManager &block_manager, block_id_t block_id_p, MemoryTag tag_p,
@@ -228,7 +235,11 @@ BufferHandle BlockHandle::Load(BlockLock &l, QueryContext context, unique_ptr<Fi
 
 	if (BlockId() < MAXIMUM_BLOCK) {
 		auto block = AllocateBlock(block_manager, std::move(reusable_buffer), block_id);
-		block_manager.Read(context, *block);
+		auto ephmem_file_id = memory.GetEphMemFileId();
+		if (ephmem_file_id == 0 ||
+		    !EphMemBlockCache::Take(ephmem_file_id, block_id, block->InternalBuffer(), block->AllocSize())) {
+			block_manager.Read(context, *block);
+		}
 		memory.GetBuffer() = std::move(block);
 	} else {
 		auto &buffer_manager = memory.GetBufferManager();

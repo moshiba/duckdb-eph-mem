@@ -16,6 +16,18 @@ if(MSVC)
   list(APPEND DUCKDB_SYSTEM_LIBS bcrypt)
 endif()
 
+# EPHMEM_DIR is the directory of a built libephmem (libephmem.h, libephmem.a).
+# With it, evicted database blocks are cached in ephemeral memory, see
+# src/include/duckdb/storage/buffer/ephmem_block_cache.hpp.
+set(EPHMEM_DIR
+    ""
+    CACHE PATH "Directory of libephmem, to cache blocks in ephemeral memory")
+if(EPHMEM_DIR)
+  add_definitions(-DDUCKDB_EPHMEM)
+  include_directories(${EPHMEM_DIR})
+  list(APPEND DUCKDB_SYSTEM_LIBS ${EPHMEM_DIR}/libephmem.a)
+endif()
+
 # Consume optional vcpkg-related cache variables passed by CI/Makefile to avoid
 # "manually-specified variables were not used by the project" warnings in
 # extension-config-only runs.

@@ -15,6 +15,7 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/storage/buffer/ephmem_block_cache.hpp"
 #include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/storage/metadata/metadata_reader.hpp"
 #include "duckdb/storage/metadata/metadata_writer.hpp"
@@ -401,11 +402,19 @@ SingleFileBlockManager::SingleFileBlockManager(AttachedDatabase &db_p, const str
                                             Storage::FILE_HEADER_SIZE - options.block_header_size.GetIndex(),
                                             options.block_header_size.GetIndex()),
       iteration_count(0), options(options) {
+	// The cache has no way to drop a block that is rewritten, and it would hold decrypted blocks. Blocks of a
+	// memory-mapped file are not copied when they are loaded, so copying them when they are evicted is a loss.
+	if (options.read_only && !options.encryption_options.encryption_enabled && options.io_mode != FileIOMode::MMAP) {
+		ephmem_file_id = EphMemBlockCache::RegisterFile();
+	}
 }
 
 SingleFileBlockManager::~SingleFileBlockManager() {
 	// flip the flag to not perform UnregisterBlock on the block manager that is being destructed
 	this->in_destruction = true;
+	if (ephmem_file_id != 0) {
+		EphMemBlockCache::UnregisterFile(ephmem_file_id);
+	}
 }
 
 void SingleFileBlockManager::AddStorageVersionTag() {
