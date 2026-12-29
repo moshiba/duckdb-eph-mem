@@ -41,8 +41,10 @@ public:
 	//! memory, or cannot hold blocks of this size.
 	static void Put(idx_t file_id, block_id_t block_id, const_data_ptr_t data, idx_t size);
 	//! Moves a block from the cache to data. Returns false if the cache does not have the block, or its memory
-	//! was taken back; data then holds garbage.
+	//! was taken back; data then holds garbage. The cache does not verify the checksum of the block.
 	static bool Take(idx_t file_id, block_id_t block_id, data_ptr_t data, idx_t size);
+	//! Counts the last block that Take returned to this thread as a miss, because its checksum was wrong.
+	static void CountChecksumFailure();
 };
 
 } // namespace duckdb

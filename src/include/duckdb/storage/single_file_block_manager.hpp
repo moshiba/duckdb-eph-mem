@@ -137,6 +137,7 @@ public:
 	idx_t GetEphMemFileId() const override {
 		return ephmem_file_id;
 	}
+	bool HasValidChecksum(Block &block) const override;
 
 	//! Return the checkpoint iteration of the file.
 	uint64_t GetCheckpointIteration() const {
@@ -162,6 +163,9 @@ private:
 	//!	to detect inconsistencies with the file header.
 	void Initialize(const DatabaseHeader &header, const optional_idx block_alloc_size);
 
+	//! Loads the stored checksum of the block and computes the actual one. Returns whether they match.
+	bool CompareChecksum(FileBuffer &block, uint64_t delta, bool skip_block_header, uint64_t &stored_checksum,
+	                     uint64_t &computed_checksum) const;
 	void CheckChecksum(FileBuffer &block, uint64_t location, uint64_t delta, bool skip_block_header = false) const;
 	void CheckChecksum(data_ptr_t start_ptr, uint64_t delta, bool skip_block_header = false) const;
 

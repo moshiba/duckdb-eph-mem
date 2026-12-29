@@ -135,12 +135,15 @@ unique_ptr<FileBuffer> BlockMemory::UnloadAndTakeBlock(BlockLock &l, QueryContex
 		// Thus, we write to it to a temporary file.
 		buffer_manager.WriteTemporaryBuffer(context, GetMemoryTag(), BlockId(), *GetBuffer());
 	}
-	if (ephmem_file_id != 0 && CanReload()) {
-		EphMemBlockCache::Put(ephmem_file_id, BlockId(), buffer->InternalBuffer(), buffer->AllocSize());
-	}
 	memory_charge.Resize(0);
 	SetState(BlockState::BLOCK_UNLOADED);
-	return std::move(GetBuffer());
+	auto unloaded_buffer = std::move(GetBuffer());
+	if (ephmem_file_id != 0 && CanReload()) {
+		// The copy takes a while, so the memory charge is released before it.
+		EphMemBlockCache::Put(ephmem_file_id, BlockId(), unloaded_buffer->InternalBuffer(),
+		                      unloaded_buffer->AllocSize());
+	}
+	return unloaded_buffer;
 }
 
 void BlockMemory::Unload(BlockLock &l, QueryContext context) {
@@ -236,8 +239,13 @@ BufferHandle BlockHandle::Load(BlockLock &l, QueryContext context, unique_ptr<Fi
 	if (BlockId() < MAXIMUM_BLOCK) {
 		auto block = AllocateBlock(block_manager, std::move(reusable_buffer), block_id);
 		auto ephmem_file_id = memory.GetEphMemFileId();
-		if (ephmem_file_id == 0 ||
-		    !EphMemBlockCache::Take(ephmem_file_id, block_id, block->InternalBuffer(), block->AllocSize())) {
+		bool cached = ephmem_file_id != 0 &&
+		              EphMemBlockCache::Take(ephmem_file_id, block_id, block->InternalBuffer(), block->AllocSize());
+		if (cached && !block_manager.HasValidChecksum(*block)) {
+			EphMemBlockCache::CountChecksumFailure();
+			cached = false;
+		}
+		if (!cached) {
 			block_manager.Read(context, *block);
 		}
 		memory.GetBuffer() = std::move(block);

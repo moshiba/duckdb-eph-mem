@@ -95,10 +95,6 @@ public:
 	virtual bool Prefetch() {
 		return false;
 	}
-	//! The id under which the EphMemBlockCache keeps evicted blocks of this block manager, or zero to not cache them
-	virtual idx_t GetEphMemFileId() const {
-		return 0;
-	}
 
 	//! Sync changes made to the block manager
 	virtual void FileSync() = 0;
@@ -173,6 +169,16 @@ public:
 	}
 	//! Verify the block usage count
 	virtual void VerifyBlocks(const unordered_map<block_id_t, idx_t> &block_usage_count) {
+	}
+
+	// Prebuilt extensions depend on the order of the virtual functions, so these two come after all others.
+	//! The id under which the EphMemBlockCache keeps evicted blocks of this block manager, or zero to not cache them
+	virtual idx_t GetEphMemFileId() const {
+		return 0;
+	}
+	//! Whether a block that the EphMemBlockCache returned matches its stored checksum. If not, it is read from disk.
+	virtual bool HasValidChecksum(Block &block) const {
+		return false;
 	}
 
 protected:

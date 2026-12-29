@@ -758,11 +758,8 @@ void SingleFileBlockManager::CheckChecksum(data_ptr_t start_ptr, uint64_t delta,
 	}
 }
 
-void SingleFileBlockManager::CheckChecksum(FileBuffer &block, uint64_t location, uint64_t delta,
-                                           bool skip_block_header) const {
-	uint64_t stored_checksum;
-	uint64_t computed_checksum;
-
+bool SingleFileBlockManager::CompareChecksum(FileBuffer &block, uint64_t delta, bool skip_block_header,
+                                             uint64_t &stored_checksum, uint64_t &computed_checksum) const {
 	if (skip_block_header && delta > 0) {
 		//! Even with encryption enabled, the main header should be plaintext
 		stored_checksum = Load<uint64_t>(block.InternalBuffer());
@@ -772,14 +769,28 @@ void SingleFileBlockManager::CheckChecksum(FileBuffer &block, uint64_t location,
 		stored_checksum = Load<uint64_t>(block.InternalBuffer() + delta);
 		computed_checksum = Checksum(block.GetDataMutable(), block.Size());
 	}
+	return stored_checksum == computed_checksum;
+}
+
+void SingleFileBlockManager::CheckChecksum(FileBuffer &block, uint64_t location, uint64_t delta,
+                                           bool skip_block_header) const {
+	uint64_t stored_checksum;
+	uint64_t computed_checksum;
 
 	// verify the checksum
-	if (stored_checksum != computed_checksum) {
+	if (!CompareChecksum(block, delta, skip_block_header, stored_checksum, computed_checksum)) {
 		throw DataCorruptionException(
 		    "Corrupt database file: computed checksum %llu does not match stored checksum %llu in block "
 		    "at location %llu",
 		    computed_checksum, stored_checksum, location);
 	}
+}
+
+bool SingleFileBlockManager::HasValidChecksum(Block &block) const {
+	uint64_t stored_checksum;
+	uint64_t computed_checksum;
+	uint64_t delta = GetBlockHeaderSize() - Storage::DEFAULT_BLOCK_HEADER_SIZE;
+	return CompareChecksum(block, delta, false, stored_checksum, computed_checksum);
 }
 
 void SingleFileBlockManager::ReadAndChecksum(QueryContext context, FileBuffer &block, uint64_t location,

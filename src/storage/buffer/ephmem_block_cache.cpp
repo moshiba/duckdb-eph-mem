@@ -56,6 +56,7 @@ public:
 	void UnregisterFile(idx_t file_id);
 	void Put(idx_t file_id, block_id_t block_id, const_data_ptr_t data, idx_t size);
 	bool Take(idx_t file_id, block_id_t block_id, data_ptr_t data, idx_t size);
+	void CountChecksumFailure();
 	//! Appends the counters to the file as one line of JSON.
 	void WriteStats(FILE *file) const;
 
@@ -83,14 +84,17 @@ private:
 	atomic<idx_t> granted_slots;
 	atomic<idx_t> revoked_slots;
 	atomic<idx_t> puts;
+	//! The puts that used the slot of an older block.
 	atomic<idx_t> replaced;
 	atomic<idx_t> hits;
 	atomic<idx_t> misses;
+	//! The misses whose block was in the cache, but did not match its checksum.
+	atomic<idx_t> checksum_failures;
 };
 
 Cache::Cache(idx_t requested_slots_p)
     : requested_slots(requested_slots_p), last_file_id(0), slot_count(0), granted_slots(0), revoked_slots(0), puts(0),
-      replaced(0), hits(0), misses(0) {
+      replaced(0), hits(0), misses(0), checksum_failures(0) {
 	libephmem_register_callback(OnGrant, this);
 	// This fails if ephemerald is not running. The cache then stays empty.
 	libephmem_request(requested_slots * SLOT_SIZE);
@@ -121,6 +125,7 @@ void Cache::Put(idx_t file_id, block_id_t block_id, const_data_ptr_t data, idx_t
 	// Every failed attempt gives up a slot, so this ends.
 	while (slot_count > 0) {
 		libephmem_handle *slot;
+		bool replaces_block = false;
 		{
 			lock_guard<mutex> guard(lock);
 			if (index.find(key) != index.end()) {
@@ -134,7 +139,7 @@ void Cache::Put(idx_t file_id, block_id_t block_id, const_data_ptr_t data, idx_t
 				slot = blocks.front().slot;
 				index.erase(blocks.front().key);
 				blocks.pop_front();
-				replaced++;
+				replaces_block = true;
 			} else {
 				return;
 			}
@@ -152,6 +157,9 @@ void Cache::Put(idx_t file_id, block_id_t block_id, const_data_ptr_t data, idx_t
 		blocks.push_back({key, slot, size});
 		index[key] = std::prev(blocks.end());
 		puts++;
+		if (replaces_block) {
+			replaced++;
+		}
 		return;
 	}
 }
@@ -185,15 +193,22 @@ bool Cache::Take(idx_t file_id, block_id_t block_id, data_ptr_t data, idx_t size
 	return true;
 }
 
+void Cache::CountChecksumFailure() {
+	// Take counted the block as a hit.
+	hits--;
+	misses++;
+	checksum_failures++;
+}
+
 void Cache::WriteStats(FILE *file) const {
 	fprintf(file,
 	        "{\"requested_slots\": %llu, \"slot_size\": %llu, \"granted_slots\": %llu, \"revoked_slots\": %llu, "
-	        "\"puts\": %llu, \"replaced\": %llu, \"hits\": %llu, \"misses\": %llu}\n",
+	        "\"puts\": %llu, \"replaced\": %llu, \"hits\": %llu, \"misses\": %llu, \"checksum_failures\": %llu}\n",
 	        static_cast<unsigned long long>(requested_slots), static_cast<unsigned long long>(SLOT_SIZE),
 	        static_cast<unsigned long long>(granted_slots.load()),
 	        static_cast<unsigned long long>(revoked_slots.load()), static_cast<unsigned long long>(puts.load()),
 	        static_cast<unsigned long long>(replaced.load()), static_cast<unsigned long long>(hits.load()),
-	        static_cast<unsigned long long>(misses.load()));
+	        static_cast<unsigned long long>(misses.load()), static_cast<unsigned long long>(checksum_failures.load()));
 }
 
 void Cache::OnGrant(void *cache, size_t size) {
@@ -277,6 +292,10 @@ bool EphMemBlockCache::Take(idx_t file_id, block_id_t block_id, data_ptr_t data,
 	return GetCache()->Take(file_id, block_id, data, size);
 }
 
+void EphMemBlockCache::CountChecksumFailure() {
+	GetCache()->CountChecksumFailure();
+}
+
 } // namespace duckdb
 
 #else
@@ -295,6 +314,9 @@ void EphMemBlockCache::Put(idx_t file_id, block_id_t block_id, const_data_ptr_t 
 
 bool EphMemBlockCache::Take(idx_t file_id, block_id_t block_id, data_ptr_t data, idx_t size) {
 	return false;
+}
+
+void EphMemBlockCache::CountChecksumFailure() {
 }
 
 } // namespace duckdb
