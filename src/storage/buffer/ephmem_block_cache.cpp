@@ -24,6 +24,16 @@ constexpr idx_t SLOT_SIZE = DEFAULT_BLOCK_ALLOC_SIZE;
 //! gives up the whole file when any of its memory is taken back. Fewer slots per file lose less, but need more
 //! open files.
 constexpr idx_t SLOTS_PER_FILE = 256;
+//! The size of the pages that ephemeral memory is mapped with.
+constexpr idx_t EPHMEM_PAGE_SIZE = 4096;
+
+//! Writes to every page of a slot. Run by libephmem_attempt, which survives the memory being taken back meanwhile.
+void TouchSlot(void *memory, size_t size, void *) {
+	auto pages = static_cast<volatile char *>(memory);
+	for (size_t offset = 0; offset < size; offset += EPHMEM_PAGE_SIZE) {
+		pages[offset] = 0;
+	}
+}
 
 struct BlockKey {
 	idx_t file_id;
@@ -63,6 +73,8 @@ public:
 private:
 	//! Called by libephmem, on a thread of its own, when it was granted size bytes of ephemeral memory.
 	static void OnGrant(void *cache, size_t size);
+	//! Makes slots of the granted memory. Takes as long as touching all of it does (seconds per GiB), and libephmem
+	//! delivers the next grant only when this has returned.
 	void AddSlots(idx_t granted_size);
 	//! Gives up a slot whose memory was taken back.
 	void DropSlot(libephmem_handle *slot);
@@ -70,7 +82,8 @@ private:
 private:
 	const idx_t requested_slots;
 	atomic<idx_t> last_file_id;
-	//! The number of slots that exist: free, holding a block, or being copied to or from. Changed under the lock.
+	//! The number of slots the cache can use: free, holding a block, or being copied to or from. Changed under the
+	//! lock.
 	atomic<idx_t> slot_count;
 	//! Guards free_slots, blocks and index. Not held while a block is copied: the slot being copied to or from is
 	//! in none of the three.
@@ -218,21 +231,36 @@ void Cache::OnGrant(void *cache, size_t size) {
 void Cache::AddSlots(idx_t granted_size) {
 	// All of a grant is used, whatever slot_count says: memory that replaces revoked memory can be granted before
 	// the revoked slots have been found and given up.
-	vector<libephmem_handle *> slots(granted_size / SLOT_SIZE);
-	idx_t slots_made = 0;
-	while (slots_made < slots.size()) {
-		auto count = MinValue<idx_t>(SLOTS_PER_FILE, slots.size() - slots_made);
-		auto allocated = libephmem_alloc_multi(SLOT_SIZE, count, slots.data() + slots_made);
+	vector<libephmem_handle *> slots(SLOTS_PER_FILE);
+	for (idx_t slots_left = granted_size / SLOT_SIZE; slots_left > 0;) {
+		auto count = MinValue<idx_t>(SLOTS_PER_FILE, slots_left);
+		auto allocated = libephmem_alloc_multi(SLOT_SIZE, count, slots.data());
 		if (allocated <= 0) {
 			break;
 		}
-		slots_made += NumericCast<idx_t>(allocated);
-	}
+		auto slots_made = NumericCast<idx_t>(allocated);
+		slots_left -= slots_made;
 
-	lock_guard<mutex> guard(lock);
-	free_slots.insert(free_slots.end(), slots.begin(), slots.begin() + NumericCast<int64_t>(slots_made));
-	slot_count += slots_made;
-	granted_slots += slots_made;
+		// The first use of a page of ephemeral memory takes a page fault. Take the faults here, one file of slots
+		// at a time, before the slots can be used, so that the threads that run queries do not take them.
+		bool revoked = false;
+		for (idx_t i = 0; i < slots_made && !revoked; i++) {
+			revoked = libephmem_attempt(slots[i], TouchSlot, nullptr) != 0;
+		}
+		granted_slots += slots_made;
+		if (revoked) {
+			// libephmem has given up the whole file.
+			for (idx_t i = 0; i < slots_made; i++) {
+				libephmem_free(slots[i]);
+			}
+			revoked_slots += slots_made;
+			continue;
+		}
+
+		lock_guard<mutex> guard(lock);
+		free_slots.insert(free_slots.end(), slots.begin(), slots.begin() + NumericCast<int64_t>(slots_made));
+		slot_count += slots_made;
+	}
 }
 
 void Cache::DropSlot(libephmem_handle *slot) {
